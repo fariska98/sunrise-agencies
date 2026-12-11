@@ -1,0 +1,203 @@
+rules_version = '2';
+
+// Sunrise Agencies – Firestore Security Rules (Phases 1–4)
+//
+// Roles live in users/{uid}.role ('admin' | 'salesman') and users/{uid}.active.
+// The client UI hides admin screens from salesmen, but THESE rules are the
+// real enforcement: a salesman cannot read purchase rates, change prices,
+// manage shops/users, or read the audit log, whatever client they use.
+//
+// Phase 2 billing (orders, invoices, payments) has two modes, set by the admin
+// in settings/system.serverBilling:
+//  * true  – server-verified: written ONLY by Cloud Functions (Admin SDK, which
+//            bypasses these rules); clients may only read. Needs the Blaze plan.
+//  * false – test mode (default, free Spark plan): the app writes billing
+//            documents itself, within the limits below.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userPath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function profile() { return get(userPath()).data; }
+    function isActive() { return signedIn() && exists(userPath()) && profile().active == true; }
+    function isAdmin() { return isActive() && profile().role == 'admin'; }
+    function bootstrapPath() { return /databases/$(database)/documents/settings/bootstrap; }
+    function unchanged(keys) { return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys); }
+    function onlyChanged(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    function systemPath() { return /databases/$(database)/documents/settings/system; }
+    // Test-mode billing: the app may write billing documents itself.
+    // settings/system may exist without serverBilling (e.g. only inventoryEnabled), so read it with a default.
+    function clientBilling() { return !(exists(systemPath()) && get(systemPath()).data.get('serverBilling', false) == true); }
+
+    // ---------- Staff accounts ----------
+    match /users/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if isAdmin();
+
+      // Admin creates salesmen. The very first admin can create themself,
+      // only while settings/bootstrap doesn't exist (and must create it in the same batch).
+      allow create: if (isAdmin()
+                        && request.resource.data.role in ['admin', 'salesman']
+                        && request.resource.data.active is bool)
+                    || (signedIn() && request.auth.uid == uid
+                        && request.resource.data.role == 'admin'
+                        && request.resource.data.active == true
+                        && !exists(bootstrapPath())
+                        && existsAfter(bootstrapPath()));
+
+      // Admin may edit anyone (but not demote/deactivate themself by accident);
+      // users may edit only their own name and phone.
+      allow update: if (isAdmin()
+                        && request.resource.data.role in ['admin', 'salesman']
+                        && (uid != request.auth.uid || unchanged(['role', 'active'])))
+                    || (isActive() && request.auth.uid == uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone']));
+      allow delete: if false;
+    }
+
+    // Username -> email lookup for "sign in with username". Readable one
+    // document at a time (no listing) so usernames can't be enumerated.
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() && !exists(/databases/$(database)/documents/usernames/$(username));
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Settings ----------
+    match /settings/bootstrap {
+      allow get: if true;
+      allow create: if signedIn()
+                    && !exists(bootstrapPath())
+                    && request.resource.data.adminUid == request.auth.uid
+                    && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      allow update, delete: if false;
+    }
+    match /settings/{doc} {
+      allow read: if isActive();
+      allow write: if isAdmin() && doc != 'bootstrap';
+    }
+
+    // ---------- Product master ----------
+    match /products/{id} {
+      allow read: if isActive();
+      allow create, update: if isAdmin()
+                            && request.resource.data.sellingRatePaise is int
+                            && request.resource.data.sellingRatePaise >= 0
+                            && request.resource.data.wholesaleRatePaise is int
+                            && request.resource.data.wholesaleRatePaise >= 0;
+      // Test-mode billing takes stock out when a salesman bills.
+      allow update: if isActive() && clientBilling()
+                    && onlyChanged(['stockQty', 'stockUpdatedAt'])
+                    && (request.resource.data.stockQty == null || request.resource.data.stockQty is number);
+      allow delete: if false; // deactivate instead, so history stays intact
+    }
+    // Stock history (Phase 4): admin entries, plus sales/returns in test mode.
+    match /stock_moves/{id} {
+      allow read: if isAdmin();
+      allow create: if (isAdmin() || (isActive() && clientBilling()))
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.qty is number;
+      allow update, delete: if false;
+    }
+    // Purchase rates: admin only.
+    match /product_costs/{id} {
+      allow read, write: if isAdmin();
+    }
+    match /categories/{id} {
+      allow read: if isActive();
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+    match /brands/{id} {
+      allow read: if isActive();
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- Shops ----------
+    // ledgerNetPaise (invoices − payments) is maintained by the billing engine:
+    // Cloud Functions, or in test mode the app's billing transactions.
+    match /customers/{id} {
+      allow read: if isActive();
+      allow create: if isAdmin()
+                    && request.resource.data.code is string
+                    && !request.resource.data.keys().hasAny(['ledgerNetPaise', 'lastInvoiceAt', 'lastPaymentAt']);
+      allow update: if (isAdmin() && unchanged(['code', 'ledgerNetPaise', 'lastInvoiceAt', 'lastPaymentAt']))
+                    || (isActive() && clientBilling()
+                        && onlyChanged(['ledgerNetPaise', 'lastInvoiceAt', 'lastPaymentAt']));
+      allow delete: if false;
+    }
+    // Shop-code counter: admin. Bill-number counters: the billing engine.
+    function billCounter(name) { return name.matches('^(invoice|order|receipt|credit)-[0-9]{2}-[0-9]{2}$'); }
+    match /counters/{name} {
+      allow read: if isAdmin() || (isActive() && billCounter(name));
+      allow write: if (isAdmin() && name == 'customers')
+                   || (isActive() && clientBilling() && billCounter(name)
+                       && request.resource.data.next is int
+                       && request.resource.data.next == (resource == null ? 1 : resource.data.next) + 1);
+    }
+
+    // ---------- Billing ----------
+    function mine(field) { return resource.data[field] == request.auth.uid; }
+
+    function mineAfter(field) { return request.resource.data[field] == request.auth.uid; }
+    function ownOrAdmin(field) { return isAdmin() || mine(field); }
+
+    match /orders/{id} {
+      allow read: if isAdmin() || (isActive() && mine('salesmanId'));
+      allow create: if isActive() && clientBilling() && mineAfter('salesmanId');
+      allow update: if isActive() && clientBilling() && ownOrAdmin('salesmanId')
+                    && unchanged(['number', 'salesmanId', 'fy']);
+      allow delete: if false;
+    }
+    match /invoices/{id} {
+      allow read: if isAdmin() || (isActive() && mine('salesmanId'));
+      allow create: if isActive() && clientBilling()
+                    && (isAdmin() || mineAfter('salesmanId'))
+                    && request.resource.data.grandTotalPaise is int;
+      allow update: if isActive() && clientBilling() && ownOrAdmin('salesmanId')
+                    && unchanged(['number', 'salesmanId', 'customerId', 'fy'])
+                    && (isAdmin() || unchanged(['status']));  // only the admin cancels
+      allow delete: if false;
+      match /revisions/{rev} {
+        allow read: if isAdmin();
+        allow create: if isActive() && clientBilling();
+        allow update, delete: if false;
+      }
+    }
+    match /payments/{id} {
+      allow read: if isAdmin()
+                  || (isActive() && (mine('collectedById') || mine('invoiceSalesmanId')));
+      allow create: if isActive() && clientBilling() && mineAfter('collectedById')
+                    && request.resource.data.amountPaise is int && request.resource.data.amountPaise > 0;
+      allow update: if isAdmin() && clientBilling() && onlyChanged(['status', 'voidReason', 'voidedAt', 'voidedBy', 'voidedByName']);
+      allow delete: if false;
+    }
+
+    // Returns (Phase 4): only the admin records or cancels a credit note.
+    match /credit_notes/{id} {
+      allow read: if isAdmin() || (isActive() && mine('salesmanId'));
+      allow create: if isAdmin() && clientBilling()
+                    && request.resource.data.totalPaise is int && request.resource.data.totalPaise > 0;
+      allow update: if isAdmin() && clientBilling()
+                    && onlyChanged(['status', 'cancelReason', 'cancelledAt', 'cancelledBy', 'cancelledByName']);
+      allow delete: if false;
+    }
+
+    // ---------- Audit log (append-only) ----------
+    match /audit_logs/{id} {
+      allow create: if isActive()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.at == request.time;
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Everything else is denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

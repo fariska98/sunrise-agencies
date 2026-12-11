@@ -1,0 +1,67 @@
+{
+  "_comment": "Shared billing test vectors. Used by functions/test/calc.test.ts and test/billing_calc_test.dart. Money in paise.",
+  "products": {
+    "bolt": { "id": "p1", "code": "SA0001", "name": "Bolt", "unit": "Piece", "sellingRatePaise": 1250, "wholesaleRatePaise": 1100, "minSellingRatePaise": 1000, "active": true },
+    "wire": { "id": "p2", "code": "SA0002", "name": "Wire", "unit": "Metre", "sellingRatePaise": 3333, "wholesaleRatePaise": 3000, "minSellingRatePaise": null, "active": true },
+    "old":  { "id": "p3", "code": "SA0003", "name": "Old", "unit": "Piece", "sellingRatePaise": 500, "wholesaleRatePaise": 450, "minSellingRatePaise": null, "active": false },
+    "free": { "id": "p4", "code": "SA0004", "name": "Unpriced", "unit": "Piece", "sellingRatePaise": 0, "wholesaleRatePaise": 0, "minSellingRatePaise": null, "active": true }
+  },
+  "lines": [
+    { "name": "plain selling", "product": "bolt", "input": { "qty": 4 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 10 },
+      "expect": { "qty": 4, "ratePaise": 1250, "discountPercent": 0, "grossPaise": 5000, "discountPaise": 0, "lineTotalPaise": 5000 } },
+    { "name": "wholesale rate", "product": "bolt", "input": { "qty": 10 }, "rateType": "wholesale", "rules": { "isAdmin": false, "maxDiscountPercent": 10 },
+      "expect": { "qty": 10, "ratePaise": 1100, "discountPercent": 0, "grossPaise": 11000, "discountPaise": 0, "lineTotalPaise": 11000 } },
+    { "name": "decimal qty rounds half up", "product": "wire", "input": { "qty": 2.5 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 0 },
+      "expect": { "qty": 2.5, "ratePaise": 3333, "discountPercent": 0, "grossPaise": 8333, "discountPaise": 0, "lineTotalPaise": 8333 } },
+    { "name": "three decimal qty", "product": "wire", "input": { "qty": 0.125 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 0 },
+      "expect": { "qty": 0.125, "ratePaise": 3333, "discountPercent": 0, "grossPaise": 417, "discountPaise": 0, "lineTotalPaise": 417 } },
+    { "name": "salesman discount within limit", "product": "bolt", "input": { "qty": 3, "discountPercent": 7.5 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 10 },
+      "expect": { "qty": 3, "ratePaise": 1250, "discountPercent": 7.5, "grossPaise": 3750, "discountPaise": 281, "lineTotalPaise": 3469 } },
+    { "name": "discount exactly at min rate", "product": "bolt", "input": { "qty": 1, "discountPercent": 20 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 25 },
+      "expect": { "qty": 1, "ratePaise": 1250, "discountPercent": 20, "grossPaise": 1250, "discountPaise": 250, "lineTotalPaise": 1000 } },
+    { "name": "admin rate override and big discount", "product": "bolt", "input": { "qty": 2, "discountPercent": 50, "ratePaise": 900 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 },
+      "expect": { "qty": 2, "ratePaise": 900, "discountPercent": 50, "grossPaise": 1800, "discountPaise": 900, "lineTotalPaise": 900 } },
+    { "name": "inactive allowed when already on document", "product": "old", "input": { "qty": 1 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 0, "allowInactive": ["p3"] },
+      "expect": { "qty": 1, "ratePaise": 500, "discountPercent": 0, "grossPaise": 500, "discountPaise": 0, "lineTotalPaise": 500 } },
+    { "name": "admin may bill zero rate", "product": "free", "input": { "qty": 1 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 },
+      "expect": { "qty": 1, "ratePaise": 0, "discountPercent": 0, "grossPaise": 0, "discountPaise": 0, "lineTotalPaise": 0 } },
+
+    { "name": "discount over limit", "product": "bolt", "input": { "qty": 1, "discountPercent": 10.01 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 10 }, "error": "exceeds" },
+    { "name": "below min rate", "product": "bolt", "input": { "qty": 1, "discountPercent": 20.01 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 25 }, "error": "minimum" },
+    { "name": "salesman rate override", "product": "bolt", "input": { "qty": 1, "ratePaise": 1000 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 0 }, "error": "admin" },
+    { "name": "inactive product", "product": "old", "input": { "qty": 1 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "inactive" },
+    { "name": "zero rate for salesman", "product": "free", "input": { "qty": 1 }, "rateType": "selling", "rules": { "isAdmin": false, "maxDiscountPercent": 0 }, "error": "no price" },
+    { "name": "zero qty", "product": "bolt", "input": { "qty": 0 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "quantity" },
+    { "name": "negative qty", "product": "bolt", "input": { "qty": -2 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "quantity" },
+    { "name": "four decimal qty", "product": "wire", "input": { "qty": 1.2345 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "3 decimals" },
+    { "name": "huge qty", "product": "bolt", "input": { "qty": 10001 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "too large" },
+    { "name": "three decimal discount", "product": "bolt", "input": { "qty": 1, "discountPercent": 1.234 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "2 decimals" },
+    { "name": "discount over 100", "product": "bolt", "input": { "qty": 1, "discountPercent": 101 }, "rateType": "selling", "rules": { "isAdmin": true, "maxDiscountPercent": 0 }, "error": "0–100%" }
+  ],
+  "totals": [
+    { "name": "two lines with charges", "lines": [[5000, 0], [3750, 281]], "extraDiscountPaise": 0, "additionalChargesPaise": 15000,
+      "expect": { "subtotalPaise": 8750, "itemDiscountPaise": 281, "extraDiscountPaise": 0, "discountPaise": 281, "additionalChargesPaise": 15000, "grandTotalPaise": 23469 } },
+    { "name": "bill discount", "lines": [[10000, 1000]], "extraDiscountPaise": 500, "additionalChargesPaise": 0,
+      "expect": { "subtotalPaise": 10000, "itemDiscountPaise": 1000, "extraDiscountPaise": 500, "discountPaise": 1500, "additionalChargesPaise": 0, "grandTotalPaise": 8500 } },
+    { "name": "bill discount equals net", "lines": [[10000, 1000]], "extraDiscountPaise": 9000, "additionalChargesPaise": 0,
+      "expect": { "subtotalPaise": 10000, "itemDiscountPaise": 1000, "extraDiscountPaise": 9000, "discountPaise": 10000, "additionalChargesPaise": 0, "grandTotalPaise": 0 } },
+    { "name": "bill discount too big", "lines": [[10000, 1000]], "extraDiscountPaise": 9001, "additionalChargesPaise": 0, "error": "exceed" }
+  ],
+  "paymentStatus": [
+    { "grand": 10000, "paid": 0, "expect": "unpaid" },
+    { "grand": 10000, "paid": 1, "expect": "partial" },
+    { "grand": 10000, "paid": 10000, "expect": "paid" },
+    { "grand": 0, "paid": 0, "expect": "paid" }
+  ],
+  "financialYear": [
+    { "utc": "2026-03-31T18:29:59Z", "expect": "25-26" },
+    { "utc": "2026-03-31T18:30:00Z", "expect": "26-27" },
+    { "utc": "2026-12-10T06:00:00Z", "expect": "26-27" },
+    { "utc": "2027-03-31T10:00:00Z", "expect": "26-27" },
+    { "utc": "2099-04-01T00:00:00Z", "expect": "99-00" }
+  ],
+  "documentNumber": [
+    { "prefix": "INV", "fy": "26-27", "seq": 1, "expect": "INV/26-27/0001" },
+    { "prefix": "RCT", "fy": "26-27", "seq": 12345, "expect": "RCT/26-27/12345" }
+  ]
+}

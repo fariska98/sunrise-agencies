@@ -1,0 +1,17 @@
+{
+  "name": "sunrise-rules-test",
+  "version": "1.0.0",
+  "description": "Firestore security rules tests",
+  "scripts": {
+    "test": "cd ../.. && firebase emulators:exec --only firestore --project demo-sunrise \"node --test tool/rules-test/rules.test.mjs\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  },
+  "private": true
+}
